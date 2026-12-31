@@ -214,6 +214,7 @@ StandardOutput=append:$LOG_FILE
 StandardError=append:$LOG_FILE
 Restart=on-failure
 RestartSec=5
+Environment=REST_NO_BROWSER=1
 
 [Install]
 WantedBy=default.target
