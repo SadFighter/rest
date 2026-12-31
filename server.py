@@ -7,6 +7,8 @@ import subprocess
 import webbrowser
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 PORT = 8000
 PROFILE_FILE = 'profile.json'
@@ -49,6 +51,21 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(info).encode('utf-8'))
 
+        elif self.path.startswith('/api/suggest?'):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('q', [''])[0]
+            result = []
+            try:
+                url = 'https://duckduckgo.com/ac/?type=list&q=' + urllib.parse.quote(q)
+                req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+                with urllib.request.urlopen(req, timeout=3) as res:
+                    result = json.loads(res.read().decode('utf-8'))[1]
+            except Exception as e:
+                print("Errore suggerimenti:", e)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode('utf-8'))
+
         elif self.path == '/api/profile-status':
             exists = os.path.exists(PROFILE_FILE)
             self.send_response(200)
@@ -81,10 +98,10 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
 
 if __name__ == '__main__':
-    socketserver.TCPServer.allow_reuse_address = True
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
     
     # Se il profilo non esiste, apriamo il browser in kiosk mode
-    if not os.path.exists(PROFILE_FILE):
+    if not os.path.exists(PROFILE_FILE) and not os.environ.get('REST_NO_BROWSER'):
         print("Nessun profilo trovato. Apertura della pagina di setup in Kiosk Mode...")
         def open_browser():
             time.sleep(1.5)
@@ -96,8 +113,8 @@ if __name__ == '__main__':
         
         threading.Thread(target=open_browser, daemon=True).start()
     else:
-        print("Profilo trovato. In attesa di richieste...")
+        print("In attesa di richieste...")
 
-    with socketserver.TCPServer(("", PORT), CustomHandler) as httpd:
+    with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), CustomHandler) as httpd:
         print(f"Server in ascolto su http://localhost:{PORT}")
         httpd.serve_forever()
