@@ -539,10 +539,10 @@
   #bg ascii-art canvas, #bg ascii-art pre { height: auto; }
   #bg { filter: brightness(var(--bg-light, 1)); }
   .ui { overflow-y: auto; justify-content: safe center; }
-  #time-panel { display:flex; flex-direction:column; align-items:center; gap:1rem; padding:1rem 1.5rem; background:rgba(3,4,8,.78); max-width:95vw; }
+  #time-panel { display:flex; flex-direction:column; align-items:center; gap:1rem; max-width:95vw; }
   #greeting ascii-banner { font-size: clamp(10px, 1.1vw, 15px); }
   #clock pre { font-size: clamp(9px, 1vw, 14px) !important; }
-  #weather { color:#f0f0f0; font-size:14px; }
+  #weather { color:#f0f0f0; font-size:14px; text-shadow:0 0 3px #000, 0 0 8px #000, 0 0 16px #000; }
   #weather:empty { display:none; }
   #search-form { position:relative; }
   #suggest { position:absolute; top:100%; left:0; right:0; z-index:30; background:#000; border:1px solid #777; color:#eee; font-size:13px; }
@@ -551,6 +551,7 @@
   #suggest div.on, #suggest div:hover { background:#333; }
   .bm-icon.pixel { image-rendering: pixelated; border-radius:0; }
   .settings-window { max-height:90vh; overflow-y:auto; }
+  .bm-title { width: 76px; }
 </style>
 </head>
 <body>
