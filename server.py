@@ -101,7 +101,7 @@ if __name__ == '__main__':
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     
     # Se il profilo non esiste, apriamo il browser in kiosk mode
-    if not os.path.exists(PROFILE_FILE):
+    if not os.path.exists(PROFILE_FILE) and not os.environ.get('REST_NO_BROWSER'):
         print("Nessun profilo trovato. Apertura della pagina di setup in Kiosk Mode...")
         def open_browser():
             time.sleep(1.5)
@@ -113,7 +113,7 @@ if __name__ == '__main__':
         
         threading.Thread(target=open_browser, daemon=True).start()
     else:
-        print("Profilo trovato. In attesa di richieste...")
+        print("In attesa di richieste...")
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), CustomHandler) as httpd:
         print(f"Server in ascolto su http://localhost:{PORT}")
