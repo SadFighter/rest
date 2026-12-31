@@ -535,6 +535,22 @@
   }
   .modal-btn:hover { background: rgba(255, 255, 255, 0.15); }
   .modal-btn.primary { border-color: #fff; font-weight: bold; }
+  #bg ascii-art { flex: none; height: auto; }
+  #bg ascii-art canvas, #bg ascii-art pre { height: auto; }
+  #bg { filter: brightness(var(--bg-light, 1)); }
+  .ui { overflow-y: auto; justify-content: safe center; }
+  #time-panel { display:flex; flex-direction:column; align-items:center; gap:1rem; padding:1rem 1.5rem; background:rgba(3,4,8,.78); max-width:95vw; }
+  #greeting ascii-banner { font-size: clamp(10px, 1.1vw, 15px); }
+  #clock pre { font-size: clamp(9px, 1vw, 14px) !important; }
+  #weather { color:#f0f0f0; font-size:14px; }
+  #weather:empty { display:none; }
+  #search-form { position:relative; }
+  #suggest { position:absolute; top:100%; left:0; right:0; z-index:30; background:#000; border:1px solid #777; color:#eee; font-size:13px; }
+  #suggest:empty { display:none; }
+  #suggest div { padding:.35rem .8rem; cursor:pointer; }
+  #suggest div.on, #suggest div:hover { background:#333; }
+  .bm-icon.pixel { image-rendering: pixelated; border-radius:0; }
+  .settings-window { max-height:90vh; overflow-y:auto; }
 </style>
 </head>
 <body>
@@ -584,7 +600,13 @@
             </select>
           </div>
         </div>
-        <div class="setting-row" style="border-bottom: none; margin-top: 1rem;">
+        <div class="setting-row"><div class="setting-label">Background Dim</div><div class="setting-control"><select id="set-dim"><option value="1">Off</option><option value="0.65">Light</option><option value="0.4">Medium</option><option value="0.2">Strong</option></select></div></div>
+<div class="setting-row"><div class="setting-label">Animation</div><div class="setting-control"><select id="set-fps"><option value="0">Normal</option><option value="8">Calm</option><option value="1">Almost still</option></select></div></div>
+<div class="setting-row"><div class="setting-label">Bookmark Limit</div><div class="setting-control"><select id="set-max"><option value="8">8</option><option value="16">16</option><option value="24">24</option><option value="999">Unlimited</option></select></div></div>
+<div class="setting-row"><div class="setting-label">Icon Style</div><div class="setting-control"><select id="set-pixel"><option value="0">Original</option><option value="1">Pixelated</option></select></div></div>
+<div class="setting-row"><div class="setting-label">Web Suggestions (sent to DuckDuckGo)</div><div class="setting-control"><select id="set-suggest"><option value="0">Off</option><option value="1">On</option></select></div></div>
+<div class="setting-row"><div class="setting-label">Weather City (empty = off)</div><div class="setting-control"><input id="set-city" class="modal-input" placeholder="Torino"></div></div>
+<div class="setting-row" style="border-bottom: none; margin-top: 1rem;">
           <div class="setting-label">Active Scenes:</div>
           <div class="setting-control">
             <div id="active-scenes-preview" class="active-scenes-preview">Loading...</div>
@@ -614,13 +636,17 @@
   </div>
 
   <div class="ui">
+    <div id="time-panel">
     <div id="greeting" class="ascii-text">
       <ascii-banner id="greeting-banner" text="good morning." max="60"></ascii-banner>
     </div>
     <ascii-art id="clock" piece="digital-clock" options='{"hour12":false,"seconds":true,"date":true}' class="ascii-text"></ascii-art>
 
+    <div id="weather"></div>
+    </div>
     <form id="search-form" action="" method="get" target="_top">
       <input type="text" id="search-input" name="q" placeholder="search..." autocomplete="off" autofocus>
+      <div id="suggest"></div>
       <select id="engine-select">
         <option value="brave">Brave</option>
         <option value="google">Google</option>
@@ -657,6 +683,7 @@
     clock12: false,
     lang: "en",
     bookmarkTarget: "_self",
+    dim: 1, fps: 0, maxBm: 8, pixel: 0, suggest: 0, city: "",
     activeScenes: [
       "alpine-dawn","amer-fort","aurora-fjord","black-prism","cloud-sea",
       "deep-reef","desert-night","earthrise","gangaur-ghat","jal-mahal",
@@ -789,7 +816,28 @@
   }
 
   const bmContainer = document.getElementById("bookmarks-container");
-  const MAX_BM = 8;
+  const PIXEL = 16;
+  function iconSources(bm) {
+    let u; try { u = new URL(bm.url); } catch { return [bm.customIcon].filter(Boolean); }
+    return [bm.customIcon, u.origin + "/favicon.ico", u.origin + "/apple-touch-icon.png",
+      "https://icons.duckduckgo.com/ip3/" + u.hostname + ".ico"].filter(Boolean);
+  }
+  function makeIcon(bm) {
+    const sources = iconSources(bm), img = new Image();
+    let el = document.createElement("canvas");
+    el.className = "bm-icon"; el.width = el.height = settings.pixel ? PIXEL : 64;
+    if (settings.pixel) el.classList.add("pixel");
+    const ctx = el.getContext("2d");
+    const letter = () => {
+      ctx.fillStyle = "#f0f0f0"; ctx.font = "bold " + el.width * 0.7 + "px monospace";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText((bm.title || "?")[0].toUpperCase(), el.width / 2, el.height / 2);
+    };
+    const next = () => { if (sources.length) img.src = sources.shift(); else letter(); };
+    img.onload = () => ctx.drawImage(img, 0, 0, el.width, el.height);
+    img.onerror = next; next();
+    return el;
+  }
   const modal = document.getElementById("custom-modal");
   const modalTitle = document.getElementById("modal-title");
   const modalInput = document.getElementById("modal-input");
@@ -921,13 +969,7 @@
       circle.className = "bm-circle";
       const pre = document.createElement("pre");
       pre.textContent = CIRCLE_ASCII;
-      const icon = document.createElement("img");
-      icon.className = "bm-icon";
-      icon.src = bm.customIcon || getFavicon(bm.url);
-      icon.onerror = () => {
-        if (bm.customIcon) icon.src = getFavicon(bm.url);
-        else icon.style.display = 'none';
-      };
+      const icon = makeIcon(bm);
 
       const menuBtn = document.createElement("span");
       menuBtn.className = "bm-menu-btn";
@@ -1004,7 +1046,7 @@
       bmContainer.appendChild(wrapper);
     });
 
-    if (list.length < MAX_BM) {
+    if (list.length < settings.maxBm) {
       const addWrapper = document.createElement("div");
       addWrapper.id = "add-bm-wrapper";
       const addBtn = document.createElement("button");
@@ -1085,6 +1127,8 @@
     document.getElementById("set-lang").value = tempSettings.lang;
     document.getElementById("set-bookmark-target").value = tempSettings.bookmarkTarget;
     updateActiveScenesPreview();
+        for (const [id, k] of FIELDS) document.getElementById("set-" + id).value = tempSettings[k];
+    document.getElementById("set-city").value = tempSettings.city;
     mainView.style.display = "block";
     sceneSelector.style.display = "none";
     btnBack.style.display = "none";
@@ -1120,6 +1164,8 @@
     tempSettings.clock12 = document.getElementById("set-clock").value === "12";
     tempSettings.lang = document.getElementById("set-lang").value;
     tempSettings.bookmarkTarget = document.getElementById("set-bookmark-target").value;
+    for (const [id, k] of FIELDS) tempSettings[k] = Number(document.getElementById("set-" + id).value);
+    tempSettings.city = document.getElementById("set-city").value.trim();
     settings = JSON.parse(JSON.stringify(tempSettings));
     saveSettings(settings);
     select.value = settings.engine;
@@ -1130,8 +1176,9 @@
     updateGreeting();
     const currentScene = sessionStorage.getItem("ascii-scene");
     if (!settings.activeScenes.includes(currentScene)) {
-      document.getElementById("scene").setAttribute("piece", pickScene());
+      sessionStorage.removeItem("ascii-scene");
     }
+    applyExtras();
     settingsOverlay.classList.remove("active");
   });
 
@@ -1144,7 +1191,94 @@
     }
   });
 
-  renderBookmarks();
+  const FIELDS = [["dim","dim"],["fps","fps"],["max","maxBm"],["pixel","pixel"],["suggest","suggest"]];
+
+  // Sfondo: la libreria ridisegna alla larghezza reale, quindi niente stretch CSS
+  let ratio = 16 / 9;
+  function fitScene() {
+    document.getElementById("scene").style.width = Math.ceil(Math.max(innerWidth, innerHeight * ratio)) + "px";
+  }
+  function mountScene() {
+    const el = document.createElement("ascii-art");
+    el.id = "scene";
+    if (settings.fps) el.setAttribute("fps", settings.fps);
+    el.setAttribute("piece", pickScene());
+    document.getElementById("scene").replaceWith(el);
+    fitScene();
+    let tries = 0;
+    const measure = setInterval(() => {
+      const c = el.querySelector("canvas") || el.shadowRoot?.querySelector("canvas");
+      if (c && c.width && c.height && c.height !== 150) { ratio = c.width / c.height; fitScene(); clearInterval(measure); }
+      else if (++tries > 50) clearInterval(measure);
+    }, 100);
+  }
+  addEventListener("resize", fitScene);
+  // Spostando la finestra su un monitor con scala diversa, ridisegna
+  function watchDpr() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => { mountScene(); watchDpr(); }, { once: true });
+  }
+
+  async function updateWeather() {
+    const box = document.getElementById("weather"), city = settings.city;
+    if (!city) { box.textContent = ""; return; }
+    try {
+      const geo = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + encodeURIComponent(city))).json();
+      const g = geo.results[0];
+      const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${g.latitude}&longitude=${g.longitude}&current=temperature_2m,weather_code`)).json();
+      const c = w.current.weather_code;
+      const i = c === 0 ? 0 : c <= 3 ? 1 : c <= 48 ? 2 : c >= 95 ? 5 : (c >= 71 && c <= 77) || c === 85 || c === 86 ? 4 : 3;
+      const names = settings.lang === "it" ? ["sereno","nuvoloso","nebbia","pioggia","neve","temporale"] : ["clear","cloudy","fog","rain","snow","storm"];
+      box.textContent = `${g.name}: ${Math.round(w.current.temperature_2m)}°C, ${names[i]}`;
+    } catch { box.textContent = "weather unavailable: " + city; }
+  }
+
+  const sug = document.getElementById("suggest");
+  let picked = -1, timer, seq = 0;
+  const closeSug = () => { clearTimeout(timer); seq++; sug.replaceChildren(); picked = -1; };
+  function choose(v) { closeSug(); input.value = v; form.requestSubmit(); }
+  input.addEventListener("input", () => {
+    closeSug();
+    const q = input.value.trim(), mine = seq;
+    if (!q) return;
+    timer = setTimeout(async () => {
+      const low = q.toLowerCase();
+      let items = getBookmarks().filter(b => (b.title + b.url).toLowerCase().includes(low)).map(b => b.url);
+      if (settings.suggest) {
+        try { items = items.concat(await (await fetch("/api/suggest?q=" + encodeURIComponent(q))).json()); } catch {}
+      }
+      if (mine !== seq) return;
+      sug.replaceChildren(...items.slice(0, 7).map(t => {
+        const d = document.createElement("div");
+        d.textContent = t;
+        d.onmousedown = e => { e.preventDefault(); choose(t); };
+        return d;
+      }));
+    }, 180);
+  });
+  input.addEventListener("keydown", e => {
+    const n = sug.children.length;
+    if (e.key === "Escape") return closeSug();
+    if (!n) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      picked = e.key === "ArrowDown" ? (picked + 1) % n : (picked <= 0 ? n : picked) - 1;
+      [...sug.children].forEach((d, i) => d.classList.toggle("on", i === picked));
+    } else if (e.key === "Enter" && picked >= 0) { e.preventDefault(); choose(sug.children[picked].textContent); }
+  });
+  input.addEventListener("blur", closeSug);
+
+  function applyExtras() {
+    document.documentElement.style.setProperty("--bg-light", settings.dim);
+    const clock = document.getElementById("clock");
+    clock.setAttribute("options", JSON.stringify({ hour12: settings.clock12, seconds: true, date: true }));
+    mountScene();
+    renderBookmarks();
+    updateWeather();
+  }
+  applyExtras();
+  watchDpr();
+  setInterval(updateWeather, 15 * 60 * 1000);
+
 })();
 </script>
 </body>
