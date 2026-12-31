@@ -1,308 +1,216 @@
 #!/bin/bash
+# rest. installer for macOS (launchd). Compatible with the system bash 3.2.
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SERVICE_NAME="resthome.service"
-SERVICE_FILE="$HOME/.config/systemd/user/$SERVICE_NAME"
+LABEL="home.rest.server"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
 HOST_NAME="rest.home"
 PORT=8000
-PROFILE_DIR="$DIR/firefox-setup-profile"   # NON nascosta: Firefox snap non puo' leggere cartelle nascoste
+PROFILE_DIR="$DIR/firefox-setup-profile"
 VENV_DIR="$DIR/.venv"
 LOG_FILE="$DIR/server.log"
 PYTHON=""
-FF_CMD=()
+FIREFOX=""
 
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 
-pause_menu() {
-    read -r -p "Press Enter to return to menu..."
+say()   { echo -e "${2:-$CYAN}$1${NC}"; }
+fail()  { say "Error: $1" "$RED"; return 1; }
+pause_menu() { read -r -p "Press Enter to return to menu..."; }
+
+is_loaded()  { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+port_busy()  { lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; }
+hosts_has_entry() { grep -qE "^[^#]*[[:space:]]rest\.home([[:space:]]|$)" /etc/hosts; }
+flush_dns()  { sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder 2>/dev/null; }
+
+wait_for_server() {
+    local i
+    for i in $(seq 1 40); do
+        ( exec 3<>/dev/tcp/127.0.0.1/$PORT ) 2>/dev/null && return 0
+        sleep 0.5
+    done
+    return 1
 }
 
-show_menu() {
+stop_service() {
+    is_loaded || return 0
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null
+    local i
+    for i in $(seq 1 20); do is_loaded || return 0; sleep 0.25; done
+    return 1
+}
+
+start_service() {
+    if ! is_loaded; then
+        port_busy && { fail "port $PORT is already used by another program."; return 1; }
+        launchctl enable "$DOMAIN/$LABEL"
+        launchctl bootstrap "$DOMAIN" "$PLIST" || return 1
+    fi
+    launchctl kickstart "$DOMAIN/$LABEL" >/dev/null 2>&1
+    wait_for_server
+}
+
+ensure_python() {
+    # /usr/bin/python3 can be a stub without the Command Line Tools, so run it
+    if ! python3 -c 'import venv' >/dev/null 2>&1; then
+        if command -v brew >/dev/null 2>&1; then
+            brew install python
+        else
+            xcode-select --install 2>/dev/null
+            fail "Python 3 is missing. Finish installing the Command Line Tools, then retry."
+            return 1
+        fi
+    fi
+    python3 -c 'import venv' >/dev/null 2>&1 || { fail "Python 3 not available."; return 1; }
+    PYTHON="$(command -v python3)"
+
+    if [ -f "$DIR/requirements.txt" ]; then
+        [ -x "$VENV_DIR/bin/python" ] || "$PYTHON" -m venv "$VENV_DIR" || { fail "could not create venv."; return 1; }
+        "$VENV_DIR/bin/python" -m pip install -r "$DIR/requirements.txt" || { fail "module installation failed."; return 1; }
+        PYTHON="$VENV_DIR/bin/python"
+    fi
+}
+
+find_firefox() {
+    local app
+    for app in /Applications "$HOME/Applications"; do
+        FIREFOX="$app/Firefox.app/Contents/MacOS/firefox"
+        [ -x "$FIREFOX" ] && return 0
+    done
+    return 1
+}
+
+ensure_firefox() {
+    find_firefox && return 0
+    command -v brew >/dev/null 2>&1 && brew install --cask firefox
+    find_firefox || { fail "Firefox not found. Install it from mozilla.org and retry."; return 1; }
+}
+
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+write_plist() {
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array><string>$(xml "$PYTHON")</string><string>-u</string><string>server.py</string></array>
+    <key>WorkingDirectory</key><string>$(xml "$DIR")</string>
+    <key>EnvironmentVariables</key>
+    <dict><key>REST_NO_BROWSER</key><string>1</string></dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>StandardOutPath</key><string>$(xml "$LOG_FILE")</string>
+    <key>StandardErrorPath</key><string>$(xml "$LOG_FILE")</string>
+</dict>
+</plist>
+EOF
+    plutil -lint "$PLIST" >/dev/null
+}
+
+launch_setup() {
+    local url="http://127.0.0.1:$PORT/setup.html"
+    hosts_has_entry && url="http://$HOST_NAME:$PORT/setup.html"
+    if [ -n "$SSH_CONNECTION" ]; then
+        say "Remote session. Open this on the Mac: $url" "$YELLOW"
+        return
+    fi
+    rm -rf "$PROFILE_DIR"; mkdir -p "$PROFILE_DIR"
+    cat > "$PROFILE_DIR/user.js" <<'EOF'
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("signon.rememberSignons", false);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("dom.security.https_only_mode", false);
+EOF
+    say "Close the setup window with Cmd+Q when you are done." "$YELLOW"
+    "$FIREFOX" -no-remote -profile "$PROFILE_DIR" -kiosk "$url" >/dev/null 2>&1
+    sleep 1
+    while pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; do sleep 1; done
+    rm -rf "$PROFILE_DIR"
+}
+
+install_rest() {
+    say "Installing..."
+    [ -f "$DIR/server.py" ] || { fail "server.py not found in $DIR"; return; }
+    case "$DIR/" in
+        "$HOME/Desktop/"*|"$HOME/Documents/"*|"$HOME/Downloads/"*)
+            fail "macOS blocks background services in Desktop, Documents and Downloads. Move this folder (e.g. to ~/rest) and retry."
+            return ;;
+    esac
+    ensure_python || return
+    ensure_firefox || return
+    stop_service || { fail "could not stop the old service."; return; }
+    write_plist || { fail "invalid service file."; return; }
+    if ! start_service; then
+        fail "server did not start. Last log lines:"
+        tail -n 15 "$LOG_FILE" 2>/dev/null
+        return
+    fi
+    if ! hosts_has_entry; then
+        say "Adding rest.home to /etc/hosts (may ask for your password)..."
+        printf '\n127.0.0.1 rest.home\n' | sudo tee -a /etc/hosts >/dev/null && flush_dns
+    fi
+    say "✓ Server installed." "$GREEN"
+    [ -f "$DIR/profile.json" ] || launch_setup
+    [ -f "$DIR/profile.json" ] || say "Setup not completed: open /setup.html later." "$YELLOW"
+    if hosts_has_entry; then say "rest. is at http://$HOST_NAME:$PORT"
+    else say "Hosts entry missing. rest. is at http://127.0.0.1:$PORT" "$YELLOW"; fi
+}
+
+start_rest() {
+    [ -f "$PLIST" ] || { fail "not installed. Use option 1 first."; return; }
+    if start_service; then say "✓ Server running." "$GREEN"; else fail "could not start. See $LOG_FILE"; fi
+}
+
+stop_rest() {
+    is_loaded || { say "Server is not running." "$YELLOW"; return; }
+    if stop_service; then say "✓ Server stopped (it starts again at next login)." "$GREEN"; else fail "could not stop the server."; fi
+}
+
+status_rest() {
+    if [ ! -f "$PLIST" ]; then say "Not installed." "$RED"
+    elif is_loaded && port_busy; then say "Running on port $PORT." "$GREEN"
+    elif is_loaded; then say "Loaded but not listening. See $LOG_FILE" "$YELLOW"
+    else say "Stopped." "$YELLOW"; fi
+}
+
+uninstall_rest() {
+    stop_service || { fail "could not stop the server."; return; }
+    rm -f "$PLIST"
+    if grep -qE '^127\.0\.0\.1[[:space:]]+rest\.home[[:space:]]*$' /etc/hosts; then
+        sudo sed -i '' -E '/^127\.0\.0\.1[[:space:]]+rest\.home[[:space:]]*$/d' /etc/hosts && flush_dns
+    fi
+    rm -rf "$PROFILE_DIR" "$VENV_DIR"
+    say "✓ Uninstalled." "$GREEN"
+}
+
+[ "$(uname)" = "Darwin" ] || { fail "this installer is for macOS."; exit 1; }
+
+while true; do
     clear
-    echo -e "${CYAN}======================================${NC}"
-    echo -e "${CYAN}       REST. - Control Menu           ${NC}"
-    echo -e "${CYAN}======================================${NC}"
+    say "======================================\n       REST. - Control Menu\n======================================"
     echo "1) Install rest. (Server + Hosts)"
     echo "2) Start server"
     echo "3) Stop server"
     echo "4) Check server status"
     echo "5) Uninstall everything"
     echo "6) Exit"
-    echo -e "${CYAN}======================================${NC}"
-    read -r -p "Choose an option [1-6]: " choice
-}
-
-# ---------- utilita' ----------
-
-# uso: pm_install "<pacchetti apt>" "<dnf>" "<pacman>" "<zypper>"
-pm_install() {
-    if command -v apt-get &>/dev/null; then
-        sudo apt-get update -qq && sudo apt-get install -y $1
-    elif command -v dnf &>/dev/null; then
-        sudo dnf install -y $2
-    elif command -v pacman &>/dev/null; then
-        sudo pacman -S --noconfirm --needed $3
-    elif command -v zypper &>/dev/null; then
-        sudo zypper --non-interactive install $4
-    else
-        return 1
-    fi
-}
-
-hosts_has_entry() {
-    grep -qE "^[^#]*[[:space:]]rest\.home([[:space:]]|$)" /etc/hosts
-}
-
-wait_for_server() {
-    local i
-    for i in $(seq 1 40); do
-        if ( exec 3<>/dev/tcp/127.0.0.1/$PORT ) 2>/dev/null; then
-            return 0
-        fi
-        sleep 0.5
-    done
-    return 1
-}
-
-# ---------- Python + moduli ----------
-
-ensure_python() {
-    if ! command -v python3 &>/dev/null; then
-        echo -e "${YELLOW}Python 3 not found. Installing (may ask for sudo password)...${NC}"
-        pm_install "python3 python3-venv python3-pip" "python3 python3-pip" "python" "python3 python3-pip"
-    fi
-    if ! command -v python3 &>/dev/null; then
-        echo -e "${RED}Error: could not install Python 3. Please install it manually.${NC}"
-        return 1
-    fi
-    PYTHON="$(command -v python3)"
-
-    # Se esiste requirements.txt installa i moduli in un venv dedicato
-    if [ -f "$DIR/requirements.txt" ]; then
-        echo -e "${CYAN}Installing Python modules from requirements.txt...${NC}"
-        if [ ! -x "$VENV_DIR/bin/python" ]; then
-            if ! "$PYTHON" -m venv "$VENV_DIR" 2>/dev/null; then
-                rm -rf "$VENV_DIR"
-                pm_install "python3-venv python3-pip" "python3-pip" "python-pip" "python3-pip"
-                if ! "$PYTHON" -m venv "$VENV_DIR"; then
-                    echo -e "${RED}Error: could not create virtual environment.${NC}"
-                    return 1
-                fi
-            fi
-        fi
-        "$VENV_DIR/bin/python" -m pip install --upgrade pip -q
-        if ! "$VENV_DIR/bin/python" -m pip install -r "$DIR/requirements.txt"; then
-            echo -e "${RED}Error: module installation failed.${NC}"
-            return 1
-        fi
-        PYTHON="$VENV_DIR/bin/python"
-    fi
-    return 0
-}
-
-# ---------- Firefox ----------
-
-find_firefox() {
-    FF_CMD=()
-    local c
-    for c in firefox firefox-esr /snap/bin/firefox /usr/bin/firefox /usr/lib/firefox/firefox /opt/firefox/firefox; do
-        if command -v "$c" &>/dev/null; then
-            FF_CMD=("$(command -v "$c")")
-            return 0
-        fi
-    done
-    if command -v flatpak &>/dev/null && flatpak info org.mozilla.firefox &>/dev/null; then
-        FF_CMD=(flatpak run --filesystem="$PROFILE_DIR" org.mozilla.firefox)
-        return 0
-    fi
-    return 1
-}
-
-ensure_firefox() {
-    if find_firefox; then return 0; fi
-    echo -e "${YELLOW}Firefox not found. Installing (may ask for sudo password)...${NC}"
-    pm_install "firefox" "firefox" "firefox" "MozillaFirefox"
-    if find_firefox; then return 0; fi
-    echo -e "${RED}Error: Firefox not found and could not be installed automatically.${NC}"
-    return 1
-}
-
-write_user_js() {
-    cat > "$PROFILE_DIR/user.js" << 'EOF'
-user_pref("browser.shell.checkDefaultBrowser", false);
-user_pref("browser.startup.page", 0);
-user_pref("browser.startup.homepage_override.mstone", "ignore");
-user_pref("startup.homepage_welcome_url", "");
-user_pref("startup.homepage_welcome_url.additional", "");
-user_pref("browser.aboutwelcome.enabled", false);
-user_pref("browser.rights.3.shown", true);
-user_pref("browser.tabs.warnOnClose", false);
-user_pref("datareporting.policy.dataSubmissionEnabled", false);
-user_pref("datareporting.policy.firstRunURL", "");
-user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
-user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
-user_pref("signon.rememberSignons", false);
-user_pref("signon.autofillForms", false);
-user_pref("network.trr.mode", 5);
-user_pref("network.proxy.type", 0);
-user_pref("dom.security.https_only_mode", false);
-user_pref("app.update.auto", false);
-user_pref("app.update.enabled", false);
-EOF
-}
-
-launch_setup() {
-    local url="http://$HOST_NAME:$PORT/setup.html"
-    if ! getent hosts "$HOST_NAME" 2>/dev/null | grep -q "127.0.0.1"; then
-        url="http://127.0.0.1:$PORT/setup.html"
-    fi
-
-    if [ -z "$DISPLAY$WAYLAND_DISPLAY" ]; then
-        echo -e "${YELLOW}No graphical session detected. Open this address manually:${NC} $url"
-        return 0
-    fi
-
-    # Profilo nuovo e isolato + -no-remote = SEMPRE una nuova finestra Firefox separata,
-    # anche se Firefox e' gia' aperto con il profilo normale.
-    rm -rf "$PROFILE_DIR"
-    mkdir -p "$PROFILE_DIR"
-    write_user_js
-
-    MOZ_NO_REMOTE=1 "${FF_CMD[@]}" -no-remote -profile "$PROFILE_DIR" -kiosk "$url" >/dev/null 2>&1
-
-    # Aspetta che la finestra del setup venga davvero chiusa
-    sleep 1
-    while pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; do sleep 1; done
-    rm -rf "$PROFILE_DIR"
-}
-
-# ---------- azioni menu ----------
-
-install_rest() {
-    echo -e "\n${CYAN}Installing...${NC}"
-
-    if [ ! -f "$DIR/server.py" ]; then
-        echo -e "${RED}Error: server.py not found in $DIR${NC}"
-        pause_menu
-        return
-    fi
-
-    if ! ensure_python; then pause_menu; return; fi
-    if ! ensure_firefox; then pause_menu; return; fi
-
-    if ! systemctl --user daemon-reload 2>/dev/null; then
-        echo -e "${RED}Error: systemd user session not available.${NC}"
-        pause_menu
-        return
-    fi
-
-    mkdir -p "$HOME/.config/systemd/user"
-    cat > "$SERVICE_FILE" << EOF
-[Unit]
-Description=Resthome ASCII Server
-After=default.target
-
-[Service]
-Type=simple
-WorkingDirectory=$DIR
-ExecStart="$PYTHON" -u server.py
-StandardOutput=append:$LOG_FILE
-StandardError=append:$LOG_FILE
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-
-    systemctl --user daemon-reload
-    systemctl --user enable "$SERVICE_NAME"
-    systemctl --user restart "$SERVICE_NAME"
-
-    if ! hosts_has_entry; then
-        echo -e "${CYAN}Adding 'rest.home' to /etc/hosts (may ask for sudo password)...${NC}"
-        printf '\n127.0.0.1 rest.home\n' | sudo tee -a /etc/hosts > /dev/null
-    fi
-
-    echo -e "${CYAN}Waiting for the server...${NC}"
-    if ! wait_for_server; then
-        echo -e "${RED}Error: server did not start on port $PORT. Last log lines:${NC}"
-        tail -n 15 "$LOG_FILE" 2>/dev/null
-        pause_menu
-        return
-    fi
-
-    echo -e "${GREEN}✓ Installation complete!${NC}"
-    echo -e "${CYAN}Launching setup in a new fullscreen Firefox window...${NC}"
-    echo -e "${YELLOW}(close the setup window with Alt+F4 when you are done)${NC}"
-
-    launch_setup
-
-    echo -e "\n${GREEN}✓ Setup complete!${NC}"
-    echo -e "${CYAN}rest. is now available at http://$HOST_NAME:$PORT${NC}"
-    pause_menu
-}
-
-start_rest() {
-    echo -e "\n${CYAN}Starting server...${NC}"
-    if [ ! -f "$SERVICE_FILE" ]; then
-        echo -e "${RED}Not installed. Use option 1 first.${NC}"
-    elif systemctl --user start "$SERVICE_NAME"; then
-        echo -e "${GREEN}✓ Server started.${NC}"
-    else
-        echo -e "${RED}Could not start the server.${NC}"
-    fi
-    pause_menu
-}
-
-stop_rest() {
-    echo -e "\n${CYAN}Stopping server...${NC}"
-    if systemctl --user stop "$SERVICE_NAME" 2>/dev/null; then
-        echo -e "${GREEN}✓ Server stopped.${NC}"
-    else
-        echo -e "${RED}Could not stop the server (not installed?).${NC}"
-    fi
-    pause_menu
-}
-
-status_rest() {
-    echo -e "\n${CYAN}Server status:${NC}"
-    if [ ! -f "$SERVICE_FILE" ]; then
-        echo -e "${RED}Not installed.${NC}"
-    else
-        systemctl --user status "$SERVICE_NAME" 2>/dev/null | grep "Active:"
-    fi
-    pause_menu
-}
-
-uninstall_rest() {
-    echo -e "\n${RED}Uninstalling...${NC}"
-    systemctl --user stop "$SERVICE_NAME" 2>/dev/null
-    systemctl --user disable "$SERVICE_NAME" 2>/dev/null
-    rm -f "$SERVICE_FILE"
-    systemctl --user daemon-reload 2>/dev/null
-
-    echo -e "${CYAN}Removing entry from /etc/hosts (may ask for sudo password)...${NC}"
-    sudo sed -i '/rest\.home/d' /etc/hosts
-
-    rm -rf "$PROFILE_DIR" "$VENV_DIR"
-    echo -e "${GREEN}✓ Uninstallation complete.${NC}"
-    pause_menu
-}
-
-while true; do
-    show_menu
+    read -r -p "Choose an option [1-6]: " choice || exit 0
     case $choice in
-        1) install_rest ;;
-        2) start_rest ;;
-        3) stop_rest ;;
-        4) status_rest ;;
-        5) uninstall_rest ;;
-        6) echo "Exiting."; exit 0 ;;
-        *) echo -e "${RED}Invalid option.${NC}"; sleep 2 ;;
+        1) install_rest; pause_menu ;;
+        2) start_rest; pause_menu ;;
+        3) stop_rest; pause_menu ;;
+        4) status_rest; pause_menu ;;
+        5) uninstall_rest; pause_menu ;;
+        6) exit 0 ;;
+        *) say "Invalid option." "$RED"; sleep 1 ;;
     esac
 done
