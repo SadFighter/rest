@@ -136,19 +136,19 @@ rest./
 - **The page doesn't load**: Make sure the server is running by executing the installer and selecting `4) Status`. Also, verify that no other application is using port 8000.
 - **Windows Admin Error**: The Windows script modifies system files (the hosts file and Task Scheduler), so it must be run in an Administrator PowerShell window.
 
-## Changelog
+### [v1.2.0] - The Readability & Customization Update
 
-### [v1.1.0] - The Setup & Stability Update
-
-- **New Cross-Platform Installers**: Added robust installation scripts for Linux, macOS, and Windows with automated dependency detection (Python, Firefox).
-- **One-Time Setup Wizard**: Introduced `setup.html`, a terminal-style boot log and login screen that runs once on the first install. It collects the username and fetches hardware info (CPU, RAM) to generate a local `profile.json`.
-- **Enhanced Server Management**: The Python server (`server.py`) now runs in a virtual environment and handles API requests for hardware info and profile saving.
-- **Isolated Firefox Profile**: The setup wizard launches a dedicated Firefox profile in Kiosk Mode, ensuring it opens as a separate window even if Firefox is already running.
-- **Linux**: Full support for Native, Snap, and Flatpak versions of Firefox. Automatic `systemd` user service setup.
-- **macOS**: Native `launchd` integration for background server management.
-- **Windows**: Administrator auto-elevation, `winget` fallback for dependencies, and Task Scheduler integration.
-- **Settings Panel**: Added a new "CONFIG" modal to manage search engine, clock format, greeting language, active scenes, and reset all settings.
-- **Bug Fixes**: Fixed an issue where the bookmark modal was hidden by CSS. Improved menu navigation to prevent freezes on invalid input.
+- **Sharper Backgrounds**: Fixed blurry animations on vertical monitors and non-fullscreen windows. Scenes now redraw when you resize the window or move it to a display with different scaling.
+- **Easier-to-Read Time**: Added a dark panel behind the greeting and clock, and made the clock larger.
+- **More Reliable Favicons**: Added fallback icon sources (including DuckDuckGo's icon service), with the site's initial as a last resort.
+- **Pixelated Icons**: New optional icon style for bookmarks.
+- **Flexible Bookmark Limit**: Choose 8, 16, 24, or unlimited.
+- **Weather**: Optional current conditions for a city of your choice, powered by Open-Meteo.
+- **Search Suggestions**: Matching bookmarks appear as you type. Web suggestions from DuckDuckGo are opt-in.
+- **Background Controls**: New settings for background dimming and animation speed.
+- **Bug Fixes**: The 12-hour clock setting now persists after reloading.
+- **Security**: The local server now only listens on `127.0.0.1`.
+- **macOS Installer**: Rewritten to use `launchd`, with safer uninstall and no duplicate setup window.
 
 ## License
 
